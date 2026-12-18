@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#7a2e22">
+  <meta name="mobile-web-app-capable" content="yes">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <title>Dar Turki · Shootings</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div id="offline" hidden>Hors ligne : consultation seule (dernières données)</div>
+  <div id="app">
+    <main id="view"></main>
+    <nav id="tabs">
+      <button data-t="month" class="on"><span>📅</span>Agenda</button>
+      <button data-t="exports"><span>📊</span>Excel</button>
+      <button data-t="settings"><span>⚙️</span>Réglages</button>
+    </nav>
+  </div>
+  <div id="sheet" hidden></div>
+  <div id="lightbox" hidden></div>
+  <div id="toast" hidden></div>
+  <div id="busy" hidden><div class="spin"></div><p id="busyMsg">Patientez…</p></div>
+
+  <script src="vendor/xlsx.mini.min.js"></script>
+  <script src="config.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
