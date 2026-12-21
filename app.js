@@ -2,7 +2,7 @@
 (() => {
 'use strict';
 
-const CFG = Object.assign({ API_URL: '', OPEN_HOUR: 9, CLOSE_HOUR: 20, DEFAULT_DURATION: 60 }, window.APP_CONFIG || {});
+const CFG = Object.assign({ API_URL: '', DAY_START: 0, DAY_END: 24, DEFAULT_DURATION: 60 }, window.APP_CONFIG || {});
 const KEY = { token: 'dt_token', cache: 'dt_cache_v1', sync: 'dt_last_sync', outbox: 'dt_outbox' };
 const MONTHS = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'];
 const DOW = ['L', 'M', 'M', 'J', 'V', 'S', 'D'];
@@ -352,7 +352,7 @@ function conflicts(ds, heure, duree, ignoreId) {
   return st.items.filter((i) => i.date === ds && active(i) && i.id !== ignoreId && hm2min(i.heure) < e && s < hm2min(i.heure) + i.duree).sort(cmp);
 }
 function freeSlots(ds, ignoreId) {
-  const open = CFG.OPEN_HOUR * 60, close = CFG.CLOSE_HOUR * 60;
+  const open = CFG.DAY_START * 60, close = CFG.DAY_END * 60;
   const busyI = st.items.filter((i) => i.date === ds && active(i) && i.id !== ignoreId)
     .map((i) => [hm2min(i.heure), hm2min(i.heure) + i.duree]).sort((a, b) => a[0] - b[0]);
   const out = []; let cur = open;
@@ -440,6 +440,7 @@ function monthHTML() {
     <div class="bar" style="gap:8px">
       <button class="pill ghost" data-a="today">Aujourd'hui</button>
       <button class="pill" data-a="xl" data-y="${y}" data-m="${m}">⬇ Excel de ${MONTHS[m]}</button>
+      <button class="pill" data-a="sheet" data-y="${y}" data-m="${m}">📊 Sheet</button>
     </div>
     <h2>À venir</h2>
     ${up.length ? `<div class="list">${up.map((i) => cardHTML(i, true)).join('')}</div>` : '<div class="empty">Aucun shooting à venir</div>'}`;
@@ -454,7 +455,7 @@ function dayHTML() {
       <button class="ib" data-a="back" aria-label="Retour">‹</button>
       <h1>${esc(cap(fmtLong(ds)))}<small>${act.length} shooting${act.length > 1 ? 's' : ''}</small></h1>
     </div>
-    <div class="lbl">Créneaux libres (${CFG.OPEN_HOUR}h–${CFG.CLOSE_HOUR}h)</div>
+    <div class="lbl">Créneaux libres${CFG.DAY_START === 0 && CFG.DAY_END === 24 ? ' (24h/24)' : ` (${CFG.DAY_START}h–${CFG.DAY_END}h)`}</div>
     <div class="slots">${slots.length ? slots.map(([a, b]) => `<span class="chip">${min2hm(a)} – ${b >= 1440 ? '24:00' : min2hm(b)}</span>`).join('') : '<span class="chip" style="background:var(--warn-soft);color:var(--warn)">Journée complète</span>'}</div>
     <h2>Shootings</h2>
     ${items.length ? `<div class="list">${items.map((i) => cardHTML(i, false)).join('')}</div>` : '<div class="empty">Aucun shooting ce jour.<br>Créneau entièrement disponible ✅</div>'}
@@ -469,7 +470,8 @@ function exportsHTML() {
     const act = all.filter(active);
     const total = act.reduce((s, i) => s + (Number(i.prix) || 0), 0);
     return `<div class="mrow"><div class="m"><b>${name}</b><small>${act.length} shooting${act.length > 1 ? 's' : ''}${all.length > act.length ? ` · ${all.length - act.length} annulé${all.length - act.length > 1 ? 's' : ''}` : ''}${total ? ` · ${money(total)} DT` : ''}</small></div>
-      <button class="pill" data-a="xl" data-y="${y}" data-m="${m}" ${all.length ? '' : 'disabled'}>⬇ Excel</button></div>`;
+      <button class="pill" data-a="xl" data-y="${y}" data-m="${m}" ${all.length ? '' : 'disabled'}>⬇ Excel</button>
+      <button class="pill" data-a="sheet" data-y="${y}" data-m="${m}" ${all.length ? '' : 'disabled'}>📊 Sheet</button></div>`;
   }).join('');
   return `<div class="bar">
       <button class="ib" data-a="expPrev">‹</button><h1>Export Excel<small>Un fichier par mois</small></h1><button class="ib" data-a="expNext">›</button>
@@ -488,6 +490,7 @@ function settingsHTML() {
     <div class="set"><p>Vos données restent dans votre compte Google :</p>
       ${info.sheetUrl ? `<p><a href="${esc(info.sheetUrl)}" target="_blank" rel="noopener">📄 Tableur des shootings (Google Sheets)</a></p>` : ''}
       ${info.folderUrl ? `<p><a href="${esc(info.folderUrl)}" target="_blank" rel="noopener">📁 Dossier des contrats (Google Drive)</a></p>` : '<p>(liens disponibles une fois connecté)</p>'}
+      ${info.recapFolderUrl ? `<p><a href="${esc(info.recapFolderUrl)}" target="_blank" rel="noopener">📊 Dossier des récaps mensuels (Google Sheets)</a></p>` : ''}
       ${info.factureFolderUrl ? `<p><a href="${esc(info.factureFolderUrl)}" target="_blank" rel="noopener">🧾 Dossier des factures (Google Drive)</a></p>` : ''}
       <p>Modèle de facture : ${info.factureOk ? 'configuré ✓' : 'non configuré (voir le guide)'}</p>
       <p>Rappels : Google Agenda ${info.telegram ? '+ Telegram ' : ''}+ e-mail.</p></div>
@@ -502,7 +505,7 @@ function openForm(item, dateStr, opts) {
   const slots = freeSlots(ds);
   const it = item || {
     prenom: '', nom: '', telephone: '', date: ds,
-    heure: slots.length ? min2hm(slots[0][0]) : '10:00',
+    heure: (() => { const c = slots.find(([a, b]) => a <= 600 && b > 600); return c ? '10:00' : slots.length ? min2hm(slots[0][0]) : '10:00'; })(),
     duree: CFG.DEFAULT_DURATION, prix: '', paiement: 'Non payé', statut: 'Confirmé', notes: '', contrats: [],
     type: 'Shooting', mode: '', avance: '', facturation: 'Facture', cin: '',
   };
@@ -929,6 +932,18 @@ async function exportMonth(y, m) {
   XLSX.writeFile(wb, `Recap_Evenements_${mk}.xlsx`);
   if (note) toast(note, true); else toast('Fichier Excel téléchargé ✓');
 }
+// Ouvre le Google Sheets récapitulatif du mois (créé et mis à jour automatiquement sur le serveur)
+async function openSheet(y, m) {
+  if (!navigator.onLine) { toast('Connexion nécessaire pour ouvrir le Sheet.', true); return; }
+  const mk = `${y}-${pad(m + 1)}`;
+  const done = busy('Ouverture du Sheet…');
+  try {
+    await flush();
+    const r = await api('recapMonth', { month: mk }, 120000);
+    done();
+    if (!window.open(r.url, '_blank')) location.href = r.url;
+  } catch (e) { done(); if (!handleAuth(e)) toast(errMsg(e), true); }
+}
 async function refreshQuiet() {
   try {
     const r = await api('list', null, 15000);
@@ -981,6 +996,7 @@ const actions = {
   rmpending(el) { form.pending.splice(Number(el.dataset.i), 1); renderContracts(); },
   rmop(el) { outbox = outbox.filter((o) => o.uid !== el.dataset.u || o.sending); persistOutbox(); updateBanner(); renderContracts(); },
   xl(el) { exportMonth(Number(el.dataset.y), Number(el.dataset.m)); },
+  sheet(el) { openSheet(Number(el.dataset.y), Number(el.dataset.m)); },
   expPrev() { st.expYear--; render(); },
   expNext() { st.expYear++; render(); },
   refresh() { refresh(true); },
