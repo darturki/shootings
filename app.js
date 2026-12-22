@@ -3,7 +3,7 @@
 'use strict';
 
 const CFG = Object.assign({ API_URL: '', DAY_START: 0, DAY_END: 24, DEFAULT_DURATION: 60 }, window.APP_CONFIG || {});
-const KEY = { token: 'dt_token', cache: 'dt_cache_v1', sync: 'dt_last_sync', outbox: 'dt_outbox' };
+const KEY = { token: 'dt_token', cache: 'dt_cache_v1', sync: 'dt_last_sync', outbox: 'dt_outbox', blocks: 'dt_blocks_v1' };
 const MONTHS = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'];
 const DOW = ['L', 'M', 'M', 'J', 'V', 'S', 'D'];
 const PAY = ['Non payé', '50%', 'Payé'];
@@ -42,6 +42,7 @@ const now0 = new Date();
 const st = {
   token: lsGet(KEY.token) || '',
   items: [],
+  blocks: [],           // créneaux / journées bloqués
   tab: 'month',         // month | exports | settings
   y: now0.getFullYear(),
   m: now0.getMonth(),
@@ -55,6 +56,8 @@ const st = {
   lastErr: '',
 };
 try { st.items = (JSON.parse(lsGet(KEY.cache) || '[]') || []).map(normItem); } catch (e) { st.items = []; }
+try { st.blocks = JSON.parse(lsGet(KEY.blocks) || '[]') || []; } catch (e) { st.blocks = []; }
+const saveBlocks = () => lsSet(KEY.blocks, JSON.stringify(st.blocks));
 
 let form = null;                 // formulaire ouvert
 const ctCache = new Map();       // images de contrat déjà chargées
@@ -74,6 +77,7 @@ function normItem(i) {
     facturation: FACTS.includes(i.facturation) ? i.facturation : 'Facture',
     fact_num: (i.fact_num === '' || i.fact_num == null) ? '' : Number(i.fact_num),
     fact_pdf: i.fact_pdf || '', fact_doc: i.fact_doc || '', cin: i.cin || '',
+    wa_stop: i.wa_stop === 'oui' ? 'oui' : '', wa_envoye: i.wa_envoye || '',
   });
 }
 function saveCache() { lsSet(KEY.cache, JSON.stringify(st.items)); }
@@ -315,6 +319,7 @@ async function refresh(manual) {
     const r = await api('list');
     st.items = overlayOutbox(r.items.map(normItem));
     saveCache();
+    if (Array.isArray(r.blocks)) { st.blocks = r.blocks; saveBlocks(); }
     st.sync = new Date().toISOString(); lsSet(KEY.sync, st.sync);
     if (f.issue) toast(f.issue, true);
     else if (f.sent) toast('Modifications envoyées ✓');
@@ -351,10 +356,23 @@ function conflicts(ds, heure, duree, ignoreId) {
   const s = hm2min(heure), e = s + duree;
   return st.items.filter((i) => i.date === ds && active(i) && i.id !== ignoreId && hm2min(i.heure) < e && s < hm2min(i.heure) + i.duree).sort(cmp);
 }
+/* blocages */
+const hmM = (h) => (h === '24:00' ? 1440 : hm2min(h));
+const blocksOn = (ds) => st.blocks.filter((b) => ds >= b.date && ds <= (b.date_fin || b.date));
+const blockFull = (b) => (b.date_fin && b.date_fin !== b.date) || (b.debut === '00:00' && b.fin === '24:00');
+const blockSpan = (b) => (blockFull(b) ? [0, 1440] : [hmM(b.debut), hmM(b.fin)]);
+function blockHit(ds, heure, duree) {
+  const s = hm2min(heure), e = s + duree;
+  return blocksOn(ds).find((b) => { const [a, z] = blockSpan(b); return s < z && a < e; }) || null;
+}
+function blockText(b) {
+  const j = b.date_fin && b.date_fin !== b.date ? `du ${fmtFR(b.date)} au ${fmtFR(b.date_fin)}` : fmtFR(b.date);
+  return `${j}${blockFull(b) ? ' · journée entière' : ` · ${b.debut}–${b.fin}`}${b.motif ? ' · ' + b.motif : ''}`;
+}
 function freeSlots(ds, ignoreId) {
   const open = CFG.DAY_START * 60, close = CFG.DAY_END * 60;
   const busyI = st.items.filter((i) => i.date === ds && active(i) && i.id !== ignoreId)
-    .map((i) => [hm2min(i.heure), hm2min(i.heure) + i.duree]).sort((a, b) => a[0] - b[0]);
+    .map((i) => [hm2min(i.heure), hm2min(i.heure) + i.duree]).concat(blocksOn(ds).map(blockSpan)).sort((a, b) => a[0] - b[0]);
   const out = []; let cur = open;
   for (const [s, e] of busyI) {
     if (cur >= close) break;
@@ -397,6 +415,7 @@ function cardHTML(it, showDate) {
       ${can ? '<span class="chip can">Annulé</span>' : `<span class="chip pay-${pi}">${esc(it.paiement)}</span>`}
       ${(it.contrats.length + pendingPhotos(it.id).length) ? `<span class="chip ct">📄 ${it.contrats.length + pendingPhotos(it.id).length}</span>` : ''}
       ${it.type !== 'Shooting' ? `<span class="chip typ">${esc(it.type)}</span>` : ''}
+      ${st.info && st.info.waActif && !can && it.wa_stop ? '<span class="chip">💬 ✖</span>' : (st.info && st.info.waActif && !can && it.wa_envoye ? '<span class="chip ct">💬 ✓</span>' : '')}
       ${it.fact_num !== '' ? `<span class="chip ct">🧾 N°${esc(it.fact_num)}</span>` : (it.facturation !== 'Facture' ? `<span class="chip">${esc(it.facturation)}</span>` : '')}
       ${hasOps(it.id) ? '<span class="chip wait">⏳ En attente</span>' : ''}</div></div>
   </button>`;
@@ -420,7 +439,8 @@ function monthHTML() {
   for (let i = 0; i < first; i++) cells += '<div class="day blank"></div>';
   for (let d = 1; d <= dim; d++) {
     const ds = ymd(y, m, d); const n = (map[ds] || []).length;
-    cells += `<button class="day ${ds === today ? 'today' : ''} ${ds < today ? 'past' : ''} ${n ? 'has' : ''}" data-a="day" data-d="${ds}" aria-label="${d} ${MONTHS[m]}, ${n} shooting${n > 1 ? 's' : ''}">${d}${n ? `<span class="badge">${n}</span>` : ''}</button>`;
+    const bl = blocksOn(ds); const bcls = bl.some(blockFull) ? 'blocked' : (bl.length ? 'pblock' : '');
+    cells += `<button class="day ${ds === today ? 'today' : ''} ${ds < today ? 'past' : ''} ${n ? 'has' : ''} ${bcls}" data-a="day" data-d="${ds}" aria-label="${d} ${MONTHS[m]}, ${n} shooting${n > 1 ? 's' : ''}${bl.length ? ', bloqué' : ''}">${d}${n ? `<span class="badge">${n}</span>` : ''}</button>`;
   }
   const mk = `${y}-${pad(m + 1)}`;
   const mi = st.items.filter((i) => i.date.startsWith(mk) && active(i));
@@ -456,7 +476,9 @@ function dayHTML() {
       <h1>${esc(cap(fmtLong(ds)))}<small>${act.length} shooting${act.length > 1 ? 's' : ''}</small></h1>
     </div>
     <div class="lbl">Créneaux libres${CFG.DAY_START === 0 && CFG.DAY_END === 24 ? ' (24h/24)' : ` (${CFG.DAY_START}h–${CFG.DAY_END}h)`}</div>
-    <div class="slots">${slots.length ? slots.map(([a, b]) => `<span class="chip">${min2hm(a)} – ${b >= 1440 ? '24:00' : min2hm(b)}</span>`).join('') : '<span class="chip" style="background:var(--warn-soft);color:var(--warn)">Journée complète</span>'}</div>
+    <div class="slots">${slots.length ? slots.map(([a, b]) => `<span class="chip">${min2hm(a)} – ${b >= 1440 ? '24:00' : min2hm(b)}</span>`).join('') : (blocksOn(ds).some(blockFull) ? '<span class="chip" style="background:#fbd5d5;color:#8a1f1f">⛔ Journée bloquée</span>' : '<span class="chip" style="background:var(--warn-soft);color:var(--warn)">Journée complète</span>')}</div>
+    ${blocksOn(ds).map((b) => `<div class="blk">⛔ <span>${esc(blockText(b))}</span><button class="ib" data-a="delblock" data-id="${esc(b.id)}" aria-label="Supprimer le blocage">🗑</button></div>`).join('')}
+    <div class="bar" style="gap:8px"><button class="pill ghost" data-a="newblock" data-d="${ds}">⛔ Bloquer un créneau / la journée</button></div>
     <h2>Shootings</h2>
     ${items.length ? `<div class="list">${items.map((i) => cardHTML(i, false)).join('')}</div>` : '<div class="empty">Aucun shooting ce jour.<br>Créneau entièrement disponible ✅</div>'}
     <button class="fab" data-a="new" data-d="${ds}">＋ Nouveau shooting</button>`;
@@ -493,7 +515,8 @@ function settingsHTML() {
       ${info.recapFolderUrl ? `<p><a href="${esc(info.recapFolderUrl)}" target="_blank" rel="noopener">📊 Dossier des récaps mensuels (Google Sheets)</a></p>` : ''}
       ${info.factureFolderUrl ? `<p><a href="${esc(info.factureFolderUrl)}" target="_blank" rel="noopener">🧾 Dossier des factures (Google Drive)</a></p>` : ''}
       <p>Modèle de facture : ${info.factureOk ? 'configuré ✓' : 'non configuré (voir le guide)'}</p>
-      <p>Rappels : Google Agenda ${info.telegram ? '+ Telegram ' : ''}+ e-mail.</p></div>
+      <p>Notifications : Google Agenda ${info.telegram ? '+ Telegram ' : ''}+ e-mail.</p></div>
+    ${info.waActif ? `<div class="set"><p><b>💬 Message WhatsApp d'arrivée</b> (envoyé en 1 appui, 1 h avant). Texte actuel :</p><p class="hint" style="white-space:pre-line">${esc(info.waMessage || '')}</p><p class="hint">Pour le modifier : variable WHATSAPP_MESSAGE dans Code.gs.</p></div>` : ''}
     <div class="set"><button class="btn danger" data-a="logout">Changer le code d'accès</button></div>`;
 }
 
@@ -507,7 +530,7 @@ function openForm(item, dateStr, opts) {
     prenom: '', nom: '', telephone: '', date: ds,
     heure: (() => { const c = slots.find(([a, b]) => a <= 600 && b > 600); return c ? '10:00' : slots.length ? min2hm(slots[0][0]) : '10:00'; })(),
     duree: CFG.DEFAULT_DURATION, prix: '', paiement: 'Non payé', statut: 'Confirmé', notes: '', contrats: [],
-    type: 'Shooting', mode: '', avance: '', facturation: 'Facture', cin: '',
+    type: 'Shooting', mode: '', avance: '', facturation: 'Facture', cin: '', wa_stop: '', wa_envoye: '',
   };
   form = { item: item ? normItem(item) : null, pending: opts.pending || [], cid: opts.cid || newCid(), dirty: false };
   const durs = DURS.includes(it.duree) ? DURS : DURS.concat([it.duree]).sort((a, b) => a - b);
@@ -546,6 +569,11 @@ function openForm(item, dateStr, opts) {
     <div class="field"><div class="lbl">Facturation</div><div class="seg">
       ${FACTS.map((p) => `<label><input type="radio" name="fac" value="${p}" ${p === it.facturation ? 'checked' : ''}><span>${p}</span></label>`).join('')}
     </div><div id="inv"></div></div>
+    ${(st.info && st.info.waActif) ? `<div class="field"><div class="lbl">💬 Message WhatsApp d'arrivée</div>
+      <label class="chk"><input type="checkbox" id="f_wa" ${it.wa_stop ? '' : 'checked'}><span>Me préparer le message 1 h avant l'arrivée</span></label>
+      <div class="hint">${it.wa_envoye ? esc('Déjà notifié / envoyé : ' + it.wa_envoye + '. ') : ''}Décochez pour <b>annuler l'envoi</b> pour cette personne.</div>
+      ${isNew ? '' : '<button class="btn alt" data-a="wa" type="button" style="margin-top:8px">💬 Envoyer le message maintenant</button>'}
+    </div>` : ''}
     <div class="field"><label for="f_notes">Notes</label><textarea id="f_notes" rows="2">${esc(it.notes)}</textarea></div>
     <div class="field"><div class="lbl">Contrat signé</div>
       <div id="cts" class="contracts"></div>
@@ -611,13 +639,23 @@ async function makeInvoice(regen) {
   } catch (e) { done(); if (!handleAuth(e)) toast(errMsg(e), true); }
 }
 
+// créneau bloqué, sauf si le shooting est déjà enregistré à ce même horaire (on peut alors modifier d'autres champs)
+function blockedNow(ds, h, d, statut) {
+  const it = form && form.item;
+  if (it && it.date === ds && it.heure === h && it.duree === d) return null;
+  return blockHit(ds, h, d);
+}
 function updateAvail() {
   const el = $('#avail'); if (!el || !form) return;
   const ds = $('#f_date').value, h = $('#f_heure').value, d = Number($('#f_duree').value);
   if (!ds || !h || !d) { el.hidden = true; return; }
   const c = conflicts(ds, h, d, form.item ? form.item.id : null);
   el.hidden = false;
-  if (c.length) {
+  const bh = blockedNow(ds, h, d);
+  if (bh) {
+    el.className = 'avail bad blk-bad';
+    el.textContent = '⛔ Créneau bloqué : ' + blockText(bh);
+  } else if (c.length) {
     el.className = 'avail bad';
     el.textContent = '⚠️ Chevauche : ' + c.map((i) => `${i.heure}–${endHM(i)} ${fullName(i)}`).join(' · ');
   } else {
@@ -635,6 +673,7 @@ function readForm() {
     type: $('input[name=typ]:checked').value, mode: $('#f_mode').value, avance: g('f_avance'),
     facturation: $('input[name=fac]:checked').value,
   };
+  if ($('#f_wa')) v.wa_stop = $('#f_wa').checked ? '' : 'oui';
   if (!v.prenom && !v.nom) throw new Error('Saisissez au moins un nom ou un prénom.');
   if (!v.date) throw new Error('Choisissez la date.');
   if (!v.heure) throw new Error('Choisissez l\'heure.');
@@ -648,6 +687,8 @@ async function saveForm() {
   let v;
   try { v = readForm(); } catch (e) { toast(e.message, true); return; }
   if (v.statut === 'Confirmé') {
+    const bh = blockedNow(v.date, v.heure, v.duree);
+    if (bh) { toast('⛔ Créneau bloqué : ' + blockText(bh), true); return; }
     const c = conflicts(v.date, v.heure, v.duree, form.item ? form.item.id : null);
     if (c.length && !confirm('Ce créneau chevauche :\n' + c.map((i) => `• ${i.heure}–${endHM(i)} ${fullName(i)}`).join('\n') + '\n\nEnregistrer quand même ?')) return;
   }
@@ -944,6 +985,88 @@ async function openSheet(y, m) {
     if (!window.open(r.url, '_blank')) location.href = r.url;
   } catch (e) { done(); if (!handleAuth(e)) toast(errMsg(e), true); }
 }
+/* ---------- blocages ---------- */
+function openBlockForm(ds) {
+  form = { block: true, dirty: false, item: null, pending: [], cid: '' };
+  const sh = $('#sheet');
+  sh.innerHTML = `<div class="wrap">
+    <div class="bar"><button class="ib" data-a="closeForm" aria-label="Fermer">✕</button>
+      <h1>⛔ Bloquer<small>Aucune réservation possible sur cette période</small></h1></div>
+    <div class="row2">
+      <div class="field"><label for="b_date">Du</label><input id="b_date" type="date" value="${esc(ds)}"></div>
+      <div class="field"><label for="b_fin_date">Jusqu'au (facultatif)</label><input id="b_fin_date" type="date" value=""></div>
+    </div>
+    <label class="chk"><input type="checkbox" id="b_all" checked><span>Toute la journée</span></label>
+    <div class="row2" id="b_times" hidden>
+      <div class="field"><label for="b_debut">De</label><input id="b_debut" type="time" step="900" value="08:00"></div>
+      <div class="field"><label for="b_fin">À</label><input id="b_fin" type="time" step="900" value="18:00"></div>
+    </div>
+    <div class="field"><label for="b_motif">Motif (facultatif)</label><input id="b_motif" placeholder="Travaux, congés, indisponible…" maxlength="80"></div>
+    <div class="hint">Si vous choisissez une date de fin, toutes les journées de la période sont bloquées. Les réservations déjà existantes ne sont pas annulées.</div>
+  </div>
+  <div class="sticky"><div class="in"><button class="btn" data-a="saveblock">⛔ Bloquer</button></div></div>`;
+  sh.hidden = false; sh.scrollTop = 0;
+  push('form');
+}
+function syncBlockForm() {
+  const multi = $('#b_fin_date').value && $('#b_fin_date').value > $('#b_date').value;
+  if (multi) $('#b_all').checked = true;
+  $('#b_all').disabled = !!multi;
+  $('#b_times').hidden = $('#b_all').checked;
+}
+async function saveBlockForm() {
+  const g = (id) => $('#' + id).value.trim();
+  const b = { date: g('b_date'), date_fin: g('b_fin_date'), allDay: $('#b_all').checked, debut: g('b_debut'), fin: g('b_fin'), motif: g('b_motif') };
+  if (!b.date) { toast('Choisissez la date.', true); return; }
+  if (b.date_fin && b.date_fin < b.date) { toast('La date de fin doit être après la date de début.', true); return; }
+  if (!b.allDay && (!b.debut || !b.fin || b.fin <= b.debut)) { toast('Vérifiez les heures du créneau.', true); return; }
+  if (!navigator.onLine) { toast('Connexion nécessaire pour bloquer un créneau.', true); return; }
+  const done = busy('Enregistrement…');
+  try {
+    const r = await api('saveBlock', { block: b }, 30000);
+    st.blocks = r.blocks; saveBlocks();
+    done(); closeLayer('form');
+    if (r._warning) toast(r._warning, true); else toast('Créneau bloqué ✓');
+  } catch (e) { done(); if (!handleAuth(e)) toast(errMsg(e), true); }
+}
+async function deleteBlockUI(id) {
+  if (!confirm('Supprimer ce blocage ?')) return;
+  if (!navigator.onLine) { toast('Connexion nécessaire.', true); return; }
+  const done = busy('Suppression…');
+  try {
+    const r = await api('deleteBlock', { id }, 30000);
+    st.blocks = r.blocks; saveBlocks(); done(); render(); toast('Blocage supprimé ✓');
+  } catch (e) { done(); if (!handleAuth(e)) toast(errMsg(e), true); }
+}
+
+/* ---------- WhatsApp : message d'arrivée (ouverture de la conversation, message prêt) ---------- */
+function waPhoneJS(tel) {
+  let d = String(tel || '').replace(/\D/g, '');
+  const pre = (st.info && st.info.waPrefixe) || '216';
+  if (!d) return '';
+  if (d.startsWith('00')) d = d.slice(2);
+  else if (d.length === 8) d = pre + d;
+  else if (d[0] === '0' && d.length === 9) d = pre + d.slice(1);
+  return d.length >= 10 && d.length <= 15 ? d : '';
+}
+async function sendWhatsApp() {
+  const tpl = st.info && st.info.waMessage;
+  if (!tpl) { toast('Ouvrez une première fois l\'application avec du réseau pour charger le message.', true); return; }
+  const g = (id) => $('#' + id).value.trim();
+  const phone = waPhoneJS(g('f_tel'));
+  if (!phone) { toast('Numéro de téléphone absent ou invalide.', true); return; }
+  const vals = { prenom: g('f_prenom'), nom: g('f_nom'), heure: g('f_heure'), date: fmtFR(g('f_date')), duree: fmtDur(Number($('#f_duree').value)), type: $('input[name=typ]:checked').value.toLowerCase() };
+  const msg = tpl.replace(/\{(prenom|nom|heure|date|duree|type)\}/g, (m, k) => vals[k]);
+  const url = `https://wa.me/${phone}?text=${encodeURIComponent(msg)}`;
+  if (!window.open(url, '_blank')) location.href = url;
+  const id = form && form.item && form.item.id;
+  if (id && navigator.onLine) {   // on note que le message a été envoyé : plus de notification pour cette personne
+    const d = new Date();
+    api('save', { item: { id, wa_envoye: `${ymd(d.getFullYear(), d.getMonth(), d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}` } }, 15000)
+      .then((r) => { upsert(r.item); form.item = normItem(r.item); }).catch(() => {});
+  }
+}
+
 async function refreshQuiet() {
   try {
     const r = await api('list', null, 15000);
@@ -986,6 +1109,10 @@ const actions = {
   new(el) { openForm(null, el.dataset.d); },
   open(el) { const it = st.items.find((x) => x.id === el.dataset.id); if (it) openForm(it); },
   closeForm() { closeLayer('form'); },
+  newblock(el) { openBlockForm(el.dataset.d); },
+  saveblock() { saveBlockForm(); },
+  delblock(el) { deleteBlockUI(el.dataset.id); },
+  wa() { sendWhatsApp(); },
   save() { saveForm(); },
   del() { deleteItem(); },
   viewct(el) { viewContract(el.dataset.f); },
@@ -1021,6 +1148,7 @@ document.addEventListener('change', (e) => {
     if (form && e.target.id !== 'f_cam' && e.target.id !== 'f_gal') form.dirty = true;
     if (/^f_(date|heure|duree)$/.test(e.target.id)) updateAvail();
     if (e.target.name === 'fac') renderInvoice();
+    if (e.target.id === 'b_all' || e.target.id === 'b_fin_date' || e.target.id === 'b_date') syncBlockForm();
     if (e.target.name === 'pay' && e.target.value === '50%') {   // avance proposée : la moitié du prix (modifiable)
       const av = $('#f_avance'), px = $('#f_prix');
       if (av && px && av.value === '' && px.value !== '') av.value = String(Math.round(Number(px.value) / 2 * 100) / 100);
