@@ -3,7 +3,7 @@
 //  (Déployer > Nouveau déploiement > Application Web > URL, elle finit par /exec)
 // ============================================================
 window.APP_CONFIG = {
-  API_URL: "https://script.google.com/macros/library/d/1Q0s3Nr5UJ2YrryrlDeZFvFQAiNwSDwWAzsJQqNnd4Q8cpiYkq0rrNHHB/6",
+  API_URL: "https://script.google.com/macros/s/AKfycbxPWCeqgI9lw5PBWQfAUICYSHAKa9dPoDK9a6V4eI-MVHXSV7Vxe--98VNrqIOkeMxVuw/exec",
 
   // Horaires utilisés pour calculer les créneaux libres
   OPEN_HOUR: 9,
