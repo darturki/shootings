@@ -156,3 +156,13 @@ button.chip, a.chip { cursor: pointer; border: 0; font-family: inherit; text-dec
 .invrow { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 .invrow .chip { padding: 8px 12px; font-size: 13px; }
 .hint { margin: 6px 2px 0; font-size: 12.5px; color: var(--mute); }
+
+/* blocages */
+.day.blocked { background: #fbd5d5; color: #8a1f1f; }
+.day.blocked .badge { background: #c0392b; }
+.day.pblock::after { content: ''; position: absolute; left: 22%; right: 22%; bottom: 5px; height: 3px; border-radius: 2px; background: #d64545; }
+.blk { display: flex; align-items: center; gap: 8px; background: #fde2e2; color: #8a1f1f; border-radius: 12px; padding: 8px 8px 8px 12px; margin: 6px 0; font-size: 14px; font-weight: 600; }
+.blk .ib { margin-left: auto; width: 34px; height: 34px; flex: none; background: #fff; }
+.avail.blk-bad { background: #fde2e2; color: #8a1f1f; }
+.chk { display: flex; align-items: center; gap: 10px; padding: 8px 0; font-size: 15px; }
+.chk input { width: 20px; height: 20px; flex: none; }
