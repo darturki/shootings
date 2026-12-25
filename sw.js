@@ -1,6 +1,6 @@
 // Service worker : l'application s'ouvre instantanément, même sans réseau.
 // Les appels à l'API Google ne sont jamais interceptés.
-const CACHE = 'dt-shell-v7';
+const CACHE = 'dt-shell-v8';
 const SHELL = [
   './', 'index.html', 'style.css', 'app.js', 'config.js', 'manifest.webmanifest',
   'vendor/xlsx.mini.min.js', 'icons/icon-192.png', 'icons/icon-512.png',
